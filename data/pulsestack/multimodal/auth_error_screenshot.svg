@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="280" viewBox="0 0 760 280">
+  <rect width="760" height="280" fill="#111827" rx="10"/>
+  <rect x="0" y="0" width="760" height="36" fill="#1f2937" rx="10"/>
+  <text x="20" y="23" fill="#f3f4f6" font-family="monospace" font-size="13">PulseStack Auth Debugger — Live OIDC Assertion Inspector</text>
+  <text x="24" y="72" fill="#f87171" font-family="monospace" font-size="15" font-weight="bold">HTTP 401 Unauthorized — ERR_AUTH_4013</text>
+  <text x="24" y="108" fill="#d1d5db" font-family="monospace" font-size="13">Decoded JWT aud claim : "api://default"  [MISMATCH]</text>
+  <text x="24" y="136" fill="#34d399" font-family="monospace" font-size="13">Expected aud claim    : "api://pulsestack-v4"</text>
+  <text x="24" y="164" fill="#34d399" font-family="monospace" font-size="13">Clock Skew Delta      : +2s (OK — within 30s leeway; NOT ERR_AUTH_4012)</text>
+  <rect x="24" y="196" width="712" height="58" fill="#1e3a8a" rx="6"/>
+  <text x="40" y="222" fill="#dbeafe" font-family="monospace" font-size="12">Recommended Fix: Update Okta Custom Authorization Server Audience URI</text>
+  <text x="40" y="242" fill="#93c5fd" font-family="monospace" font-size="12">to "api://pulsestack-v4" (or add to oidc_allowed_audiences in auth.yaml).</text>
+</svg>
