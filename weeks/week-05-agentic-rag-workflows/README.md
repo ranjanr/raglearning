@@ -1,98 +1,125 @@
 # Week 5: RAG Architectures and Agentic Workflows
 
-> **Core Thesis:** Don't run an expensive 5-step autonomous agent on a 200ms error-code lookup — and don't force a complex multi-component outage through a single static vector search. **Adaptive Routing + Bounded Tool-Use + Deterministic Guardrails** beats both extremes.
+> **New to AI Agents, ReAct, or MCP?** We'll build every single concept from plain English using a hospital triage analogy, a real turn-by-turn agent transcript, and a live runnable MCP tool server!
+>
+> **Core Thesis:** Don't fire up a slow, expensive 4-step AI agent to answer a simple error-code FAQ — and don't force a complex multi-region outage through one static search. **Route simple tickets fast, investigate complex ones with bounded tools, and always know when to stop.**
 
 ---
 
-## Learning Objectives
+## Before You Start: The "Hospital Triage Nurse" Analogy
 
-By the end of Week 5, you will be able to:
-1. Architect **Adaptive RAG / Query Routing** that dynamically selects the lowest-cost, lowest-latency path per ticket complexity.
-2. Implement **Corrective RAG (CRAG)** relevance grading and understand **Self-RAG** critique-and-retry reflection loops.
-3. Build a **Bounded Agentic RAG Investigator** combining unstructured retrieval (Hybrid KB + Graph PPR) with **structured SQL tools** (`compatibility.sqlite`).
-4. Expose retrieval and diagnostic capabilities over a standardized **Model Context Protocol (MCP)** server (`mcp_support_server.py`).
-5. Apply production agent discipline: **Workflow vs. Agent** selection, `max_steps` budgets, cycle detection, and deterministic escalation paths.
+Imagine walking into an Emergency Room where **every** patient — from a scraped knee to a complex heart condition — gets sent straight to a 5-surgeon team for a 2-hour consult. Wait times and bills would explode!
 
----
-
-## 1. Beyond Linear Retrieve-Then-Read
-
-In Weeks 2–4 we built powerful retrieval engines (Hybrid + Rerank, Query Decomposition, Graph PPR), yet running *all* of them on *every* query triples latency and token burn on simple Tier 1–2 tickets.
-
-Modern production RAG uses four distinct architectural patterns:
+Instead, hospitals use **Triage**:
+1. **Simple Linear Ticket (~70% of traffic):** *"Fix `ERR_AUTH_4012`"* $\rightarrow$ **Fast Lane** (1 Hybrid Search + cheap fast LLM, <1s).
+2. **Version Conflict Ticket (~15%):** *"Is `mtls_verify` still optional in `v4.4`?"* $\rightarrow$ **Version-Aware Lane** (prioritize `v4.x` release notes & compatibility tables).
+3. **Non-Linear Outage (~15%):** *"EU-West webhooks silently drop after upgrading SDK v4.4 with mTLS"* $\rightarrow$ **Specialist Investigation Agent** (uses up to 4 bounded tools: KB Search + Graph PPR + Live SQL Database!).
 
 ```mermaid
 flowchart TD
-    T[Incoming Support Ticket] --> R{Adaptive Triage Router}
-    R -->|"Tier 1-2 Linear (~70%)"| Fast[Fast Hybrid RAG + Fast Model<br/>1 hop, ~5ms retrieval]
-    R -->|"Tier 3 Version Conflict (~15%)"| Ver[Version-Aware Hybrid +<br/>Release Note Priority]
-    R -->|"Tier 4 Non-Linear (~15%)"| Ag[Bounded Support Agent<br/>max_steps = 4]
+    T[Incoming Support Ticket] --> R{"1. Adaptive Triage Router<br/>(Fast classifier)"}
+    R -->|"Simple Linear (~70%)"| Fast["Fast Hybrid RAG + Fast Model<br/>1 hop, tiny cost"]
+    R -->|"Version Question (~15%)"| Ver["Version-Aware Hybrid +<br/>Active Release Priority"]
+    R -->|"Non-Linear Outage (~15%)"| Ag["Bounded Support Agent<br/>(max_steps = 4)"]
 
-    Ag --> T1[Tool 1: Hybrid KB Search]
-    Ag --> T2[Tool 2: Knowledge Graph PPR]
-    Ag --> T3[Tool 3: SQL Compatibility DB]
-    Ag --> T4[Tool 4: Sub-Query Decomposer]
+    Ag --> T1["Tool 1: Hybrid KB Search"]
+    Ag --> T2["Tool 2: Knowledge Graph PPR"]
+    Ag --> T3["Tool 3: SQL Compatibility DB"]
+    Ag --> T4["Tool 4: Sub-Query Decomposer"]
 
-    Fast --> CRAG{CRAG Evidence Grader}
+    Fast --> CRAG{"2. CRAG Quality Check<br/>Do we have real evidence?"}
     Ver --> CRAG
     Ag --> CRAG
-    CRAG -->|Sufficient| Gen[Grounded Cited Response]
-    CRAG -->|Insufficient / Low Confidence| Esc[Calibrated Escalation Packet]
+    CRAG -->|YES| Gen["Write Grounded, Cited Reply"]
+    CRAG -->|NO — Low Confidence| Esc["Stop & Escalate to Tier-2!<br/>(No guessing / No infinite loops)"]
 ```
 
-### Comparing Modern RAG Control-Flow Patterns
+---
 
-| Pattern | Core Idea | Production Strength | Production Pitfall |
-| :--- | :--- | :--- | :--- |
-| **Adaptive RAG (Routing)** | Classify query complexity upfront (heuristic or small fast classifier) and dispatch to tailored pipelines | Slashes p50 latency and unit cost by 3x–5x | Misrouted multihop query gets stuck on fast path (*mitigate with CRAG fallback!*) |
-| **CRAG (Corrective RAG)** | Grade retrieved docs (`Relevant` / `Ambiguous` / `Irrelevant`). If low confidence → reformulate query, invoke Graph/SQL fallback, or **abstain** | Eliminates silent hallucination when retrieval misses | Overly strict grader causes false abstentions on valid tickets |
-| **Self-RAG** | Model self-evaluates *whether* to retrieve, *whether* chunks support the answer, and *whether* the final output is useful | High faithfulness without separate external pipelines | Extra sequential generation passes inflate p95 latency |
-| **Agentic RAG (ReAct / Tool-Use)** | LLM dynamically chooses between Hybrid Search, Graph PPR, SQL queries, and log parsers across bounded iterations | Solves non-linear issues spanning unstructured KBs + live structured DBs | **Runaway loops, non-deterministic latency, and cost spikes** without strict step/token budgets! |
+## 1. Three Modern RAG Patterns Explained Simply
+
+Before jumping to full Agents, understand the three core control-flow upgrades over Week 2's straight-line pipeline:
+
+| Pattern | Plain-English Meaning | Real PulseStack Example |
+| :--- | :--- | :--- |
+| **Adaptive RAG (Routing)** | Pick the cheapest/fastest pipeline that fits the ticket's difficulty | `ERR_AUTH_4012` uses 1 fast search; `eu-west upgrade drop` triggers full multihop |
+| **CRAG (Corrective RAG)** | After searching, **grade** the retrieved docs (`Good` vs `Weak`). If weak $\rightarrow$ try a backup search (Graph/SQL) or **abstain/escalate**! | Customer asks about "Solaris SPARC Kyber-1024" (`Q-T5-01`) $\rightarrow$ CRAG scores `0.0` confidence $\rightarrow$ escalates safely instead of hallucinating! |
+| **Self-RAG** | The LLM pauses mid-generation to critique itself: *"Is every claim I just wrote actually backed by the retrieved text?"* | Catches a subtle hallucinated flag before sending the reply |
 
 ---
 
-## 2. Unstructured + Structured Hybrid Tooling
+## 2. What Is an "Agentic RAG" Loop? (Worked 4-Step Transcript!)
 
-Real software support never lives exclusively in prose documents. Look at `data/pulsestack/compatibility.sqlite`:
-- `sdk_versions` — Exact defaults per release (`http2_keepalive_sec`, `mtls_verify_default`, `retention_days_default`)
-- `regional_components` — Exact infrastructure per region (`eu-west` → `mTLS-Terminator-v2`, `idle_http2_reset_sec=60`, `sends_goaway=0`)
-- `customer_deployments` — Each tenant's active SDK version, region, and `workspace_isolation_mode` (strictly ACL-gated!)
-- `upgrade_paths` — Exact blocked direct upgrades (`v4.1 → v4.5` requires `v4.3` or `RUNBOOK-MIG-03`)
+In plain English, an **AI Agent** is just an LLM given a **toolbox** and a **while-loop** (often called **ReAct** = **Rea**son + **Act**):
+- **Thought:** *"What clue am I still missing?"*
+- **Action:** Call a tool (`hybrid_kb_search`, `knowledge_graph_ppr`, or `compatibility_sql_lookup`).
+- **Observation:** Read the tool's output and decide whether you have enough evidence to answer — or need 1 more step.
 
-**Why this matters:** Asking a vector database *"What is the exact `idle_http2_reset_sec` for `eu-west` and is `acme` running `v4.4` with mTLS?"* is fragile. Giving an agent a typed, parameterized **SQL tool** alongside **Hybrid KB + Graph PPR** turns fuzzy guesses into deterministic lookups!
+### Worked Example: Watching `BoundedSupportAgent` Solve `Q-T4-01` Step-by-Step
+**Ticket (from Tenant `acme`):** *"After upgrading PulseSDK from v4.2 to v4.4 on our `eu-west` cluster with mTLS enabled, webhook deliveries started silently dropping."*
+
+- **Step 1 — Action: `hybrid_kb_search("PulseSDK v4.4 eu-west mTLS webhook drop")`**
+  - *Observation:* Finds `INC-2026-019` (60s HTTP/2 reset on `mTLS-Terminator-v2`) and `REL-4.4` (`http2_keepalive_sec=120`).
+- **Step 2 — Action: `knowledge_graph_ppr(seeds=["PulseSDK", "eu-west", "v4.4", "mtls_verify"])`**
+  - *Observation:* Pulls **`ARCH-EDGE-01`** confirming `eu-west` runs `mTLS-Terminator-v2`!
+- **Step 3 — Action: `decomposed_multihop_search(...)`**
+  - *Observation:* Pulls `MM-DIAG-01` visual flow confirmation.
+- **Step 4 — Action: `compatibility_sql_lookup(region="eu-west", version="v4.4", tenant_id="acme")`**
+  - *Observation (Exact Structured SQL Facts!):*
+    - `regional_components`: `eu-west` $\rightarrow$ `mTLS-Terminator-v2`, `idle_http2_reset_sec = 60`, `sends_goaway = 0`
+    - `sdk_versions`: `v4.4` $\rightarrow$ `http2_keepalive_sec = 120`
+    - `customer_deployments`: `acme` $\rightarrow$ `primary_region = eu-west`, `sdk_version = v4.4`, `mtls_enabled = 1`
+- **CRAG Gate:** Confidence = `0.58` (**Sufficient!**) $\rightarrow$ Stops cleanly at Step 4 and writes an exact, cited root-cause diagnosis!
+
+### Why Mixing Unstructured Search + Structured SQL Is a Superpower
+Text search is fuzzy; SQL is exact. Never try to force a vector database to answer *"What exact SDK version and region is Acme Corp currently running?"* Give your agent a parameterized, **ACL-checked SQL tool** (`compatibility.sqlite`) alongside your KB & Graph search!
 
 ---
 
-## 3. Model Context Protocol (MCP) for Retrieval-Aware Systems
+## 3. What Is MCP (Model Context Protocol)? — The "USB-C Analogy"
 
-In 2025–2026, **MCP (Model Context Protocol)** became the open standard for decoupling AI agents/clients from retrieval backends and enterprise data sources. Instead of hardcoding custom glue code for every chatbot, IDE assistant, and Slack triage bot, you expose your retrieval & diagnostic tools once as an **MCP Server**:
-- `search_pulsestack_kb(query, tenant_id, role, product_version)`
-- `traverse_incident_graph(query, tenant_id, role)`
-- `lookup_compatibility_db(region, version, tenant_id, role)`
+Before 2025, every time a company wanted to connect their RAG search engine to a Web Chatbot, a Slack Bot, an IDE assistant, and an internal CLI tool, engineers had to rewrite the tool-calling glue code **4 separate times**.
 
-We included a complete, runnable local MCP server right in this module: [mcp_support_server.py](mcp_support_server.py)!
+**MCP (Model Context Protocol)** is the open standard ("USB-C for AI tools"):
+- You wrap your retrieval & SQL tools **once** in a tiny **MCP Server** (see our runnable [mcp_support_server.py](mcp_support_server.py)):
+  1. `search_pulsestack_kb(query, role, tenant_id, product_version)`
+  2. `traverse_incident_graph(query, role, tenant_id)`
+  3. `lookup_compatibility_db(region, version, tenant_id, caller_role, caller_tenant)`
+- Now **any** MCP-compatible AI client (Claude, Cursor, Antigravity, custom Python agents) plugs in automatically and discovers those exact tools + schemas!
 
 ---
 
 ## 4. Pragmatic Engineering Discipline: Workflow vs. Autonomous Agent
 
-Following Anthropic's *Building Effective Agents* principle: **use the simplest deterministic control flow that meets your Week 3 eval bar.**
+Beginners often make every RAG pipeline an unconstrained autonomous agent — and immediately hit runaway bills and 40-second timeouts!
 
-| Use a Deterministic Workflow (Router + CRAG) When | Use an Open-Ended Agent Loop When |
-| :--- | :--- |
-| Ticket types are well-understood (linear lookup, version check, known multihop) | Investigation path genuinely depends on intermediate log/SQL outputs |
-| Strict p95 latency (<2s) and predictable cost SLOs apply | High-value Tier-3 escalations where 10–15s deep diagnosis saves 2 hours of engineer time |
-| **Mandatory Guardrails for BOTH:** | Always enforce `max_steps <= 4`, token budget caps, duplicate tool-call cycle detection, and strict `AccessContext` propagation into *every* tool! |
+### The 4 Non-Negotiable Production Agent Guardrails
+1. **Hard Step Budget (`max_steps <= 4`):** An unanswerable ticket (`Q-T5-01` Solaris SPARC) must NEVER loop 19 times burning \$1.42!
+2. **Cycle Detection:** If Step 2 returns the exact same doc IDs as Step 1, stop immediately — retrying won't magically invent docs!
+3. **Deterministic Escalation Fallback:** If `max_steps` runs out with low CRAG confidence, return a structured Tier-2 Escalation Packet listing what tools were already checked.
+4. **Propagate `AccessContext` Into EVERY Tool:** Remember to check `caller_tenant == requested_tenant` inside your SQL tool too — otherwise Globex could query Acme's row in `customer_deployments`!
 
 ---
 
-## Week 5 Lab & Challenge
+## Check Your Understanding (Quick Self-Quiz)
 
-- **Reading Digest:** [readings.md](readings.md)
-- **Local MCP Server:** [mcp_support_server.py](mcp_support_server.py)
+1. **Why shouldn't we send ALL support tickets through the 4-step Agentic RAG path?**
+   <details><summary>Show Answer</summary>~70% of support tickets are simple linear lookups (`ERR_AUTH_4012`). Sending them through 4 agent steps multiplies latency and token cost 4x with zero accuracy gain! Adaptive routing preserves fast, cheap median performance.</details>
+
+2. **What happens in an unbounded ReAct loop when a customer asks a question whose answer doesn't exist anywhere in your KB?**
+   <details><summary>Show Answer</summary>The agent keeps rewriting queries and retrying until it hits a gateway timeout or burns through its token budget! Always enforce `max_steps`, cycle detection, and a CRAG abstention/escalation exit.</details>
+
+3. **Why is MCP useful for a team building RAG systems?**
+   <details><summary>Show Answer</summary>MCP lets you expose your ACL-enforced Hybrid Search, Graph PPR, and SQL tools once via a standard protocol so multiple AI clients (web support portal, Slack triage bot, internal CLI) can reuse the exact same safe backend.</details>
+
+---
+
+## Week 5 Lab, MCP Server, Readings & Debug Challenge
+
 - **Hands-On Lab:** Open [lab.ipynb](lab.ipynb) (reference in [solution.ipynb](solution.ipynb)):
-  1. Test the **Adaptive Triage Router** across all 60 queries and inspect traffic distribution (`fast_hybrid_rag` vs `version_aware_rag` vs `agentic_multihop`).
-  2. Trace `BoundedSupportAgent` step-by-step on `Q-T4-01` (EU-West silent webhook drop) combining Hybrid KB + Graph PPR + SQL `regional_components`!
-  3. Test the **CRAG Relevance Grader** on answerable vs. unanswerable Tier 5 tickets.
-  4. Inspect and invoke the MCP tool definitions from `mcp_support_server.py` and verify **strict tenant ACL enforcement inside the SQL tool**.
-- **Debug Challenge:** [debug_challenge.md](debug_challenge.md) — Diagnose and stop an infinite agentic retry loop triggered by an unanswerable ticket.
+  1. See how `route_support_query` distributes all 60 queries across the 3 lanes.
+  2. Trace `BoundedSupportAgent` step-by-step on `Q-T4-01` combining Hybrid KB + Graph PPR + SQL `compatibility.sqlite`.
+  3. Watch the CRAG gate cleanly stop on unanswerable `Q-T5-01` (Solaris SPARC) within 3 steps.
+  4. Run the local MCP tools in [mcp_support_server.py](mcp_support_server.py) and test **SQL tenant isolation** (`acme` allowed, `globex` snooping on `acme` blocked!).
+- **Debug Challenge:** [debug_challenge.md](debug_challenge.md) — Stop a runaway 19-step, \$1.42 agentic loop.
+- **Research Digest:** [readings.md](readings.md) — CRAG, Self-RAG, Adaptive-RAG, ReAct, Anthropic *Building Effective Agents*, and MCP.

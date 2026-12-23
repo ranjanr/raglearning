@@ -21,10 +21,13 @@ This repository is a complete, self-paced, **shareable 8-week course** engineere
 
 ---
 
-## 8-Week Syllabus
+## 8-Week Syllabus (+ Week 0 Beginner Primer)
+
+> **New to LLMs, Embeddings, or Search?** Start with **[Week 0: Plain-English Primer & Glossary](weeks/week-00-prerequisites-primer/README.md)** (15-minute zero-jargon intro). Every week below is written as a progressive tutorial: *Plain-English Intuition & Worked Examples → Intermediate/SOTA Architecture → Hands-On Lab → Debug Challenge*.
 
 | Week | Module | Core Engineering Focus | Support Complexity |
 | :---: | :--- | :--- | :--- |
+| **0** | [Start Here: Plain-English Primer & Glossary](weeks/week-00-prerequisites-primer/README.md) | LLMs, Tokens, Vectors, RAG ("Open-Book Exam"), Linear vs. Non-Linear Support, Glossary | Zero-prerequisite onboarding |
 | **1** | [Foundations of LLMs for Retrieval-Aware Systems](weeks/week-01-llm-foundations/README.md) | Tokenization, Lost in the Middle / Context Rot, KV & Prompt Caching, RAG vs. Long-Context vs. CAG vs. Fine-Tuning | Baseline context-stuffing failure |
 | **2** | [Retrieval Foundations: Lookup to Vector Search](weeks/week-02-retrieval-foundations/README.md) | Structure-aware parsing, Contextual Retrieval, BM25 from scratch, Matryoshka & Late Interaction (ColBERT), Hybrid RRF + Cross-Encoder Reranking | **Linear** exact-match & semantic tickets |
 | **3** | [Measuring What Matters: Evaluation Before Optimization](weeks/week-03-evaluation/README.md) | Decoupled Retrieval (Recall@K, MRR, NDCG) vs. Generation metrics, Calibrated LLM-as-a-Judge, Abstention F1, 7 Failure Points of RAG | Stratified 60-query benchmark baseline |
